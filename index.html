@@ -30,7 +30,7 @@ img{display:block;width:100%;height:100%}
 const $=id=>document.getElementById(id), say=t=>$("msg").textContent=t;
 const ICON={p:"♟",n:"♞",b:"♝",r:"♜",q:"♛",k:"♚"}, VAL={p:100,n:320,b:330,r:500,q:900,k:0};
 let fens=[],moves=[],labels=[],evs=[],at=0,flipped=false;
-const STYLE={"!!":["!!","#17a398"],"★":["★","#4f9a2f"],"좋은":["✓","#6f8f5f"],"?!":["?!","#c9a100"],"?":["?","#e07b16"],"??":["??","#c9302c"]};
+const STYLE={"!!":["!!","#17a398"],"★":["★","#4f9a2f"],"훌륭한":["👍","#5c8f3a"],"좋은":["✓","#6f8f5f"],"?!":["?!","#c9a100"],"?":["?","#e07b16"],"??":["??","#c9302c"]};
 const style=g=>STYLE[g.split(" ")[0]];
 async function json(u){const r=await fetch(u);if(!r.ok)throw new Error("chess.com에서 못 가져왔어요 ("+r.status+")");return r.json()}
 async function findPgn(text){
@@ -65,12 +65,13 @@ function evaluate(fen){
     sf.postMessage("position fen "+fen);sf.postMessage("go movetime 700");
   });
 }
+const win=cp=>1/(1+Math.exp(-0.00368208*cp)); // 점수 → 예상 승률(Lichess 공식)
 function grade(i,a,b){
-  const m=moves[i],loss=a.s+b.s,best=a.best.startsWith(m.from+m.to);
+  const m=moves[i],best=a.best.startsWith(m.from+m.to),loss=best?0:Math.max(0,win(a.s)-win(-b.s));
   const after=new Chess(fens[i+1]);
   const sac=m.piece!=="p"&&VAL[m.piece]-(m.captured?VAL[m.captured]:0)>=200&&after.moves({verbose:true}).some(r=>r.to===m.to);
-  if((best||loss<=20)&&sac&&-b.s>-50&&a.s<500)return "!! 탁월한 수";
-  return best?"★ 최고의 수":loss<=50?"좋은 수":loss<=120?"?! 아쉬운 수":loss<=250?"? 실수":"?? 블런더";
+  if((best||loss<=0.02)&&sac&&-b.s>-50&&a.s<500)return "!! 탁월한 수";
+  return best?"★ 최선":loss<=0.02?"훌륭한 수":loss<=0.05?"좋은 수":loss<=0.10?"?! 부정확":loss<=0.20?"? 실수":"?? 블런더";
 }
 const name=i=>`${Math.floor(i/2)+1}${i%2?"...":"."} ${moves[i].san}`;
 function draw(){
@@ -123,7 +124,7 @@ $("go").onclick=async()=>{
       const b=evs[i+1]=await evaluate(fens[i+1]);
       const g=labels[i]=grade(i,a,b);a=b;if(at===i+1)draw();
       count[i%2][g]=(count[i%2][g]||0)+1;
-      if(!/최고|좋은/.test(g)){const x=document.createElement("button");x.textContent=`${name(i)} ${g}`;x.onclick=()=>{show(i+1);$("board").scrollIntoView()};$("list").append(x)}
+      if(!/최선|훌륭|좋은/.test(g)){const x=document.createElement("button");x.textContent=`${name(i)} ${g}`;x.onclick=()=>{show(i+1);$("board").scrollIntoView()};$("list").append(x)}
     }
     ["White","Black"].forEach((c,i)=>{const p=document.createElement("p");p.textContent=`${h[c]||c}: `+(Object.entries(count[i]).map(([k,v])=>`${k} ${v}`).join(", "));$("sum").append(p)});
     say("분석 완료! 다음 ▶ 을 눌러 한 수씩 보세요.");show(0);
