@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>체스 복기</title>
+<style>
+body{margin:0 auto;max-width:440px;padding:12px;background:#f2efe9;color:#222;font:17px/1.5 system-ui,sans-serif}
+textarea,button{font:inherit;width:100%;box-sizing:border-box;padding:10px;margin:4px 0;border-radius:8px;border:1px solid #888;background:#fff;color:#222}
+#board{display:grid;grid-template-columns:repeat(8,1fr)}
+#board div{aspect-ratio:1;background:#eeeed2}#board div.d{background:#769656}#board div.hl{background:#e8d44d}
+img{display:block;width:100%;height:100%}
+.nav{display:flex;gap:8px}
+#list button{text-align:left}
+#bubble{min-height:56px;background:#fff;border-radius:14px;padding:10px 14px;margin:8px 0;display:flex;justify-content:space-between;align-items:center;font-weight:700;border-left:8px solid #888}
+#wrap{display:flex;gap:6px}#bar{width:14px;background:#333;display:flex;flex-direction:column;justify-content:flex-end}#fill{background:#fff;height:50%;transition:height .3s}
+#area{position:relative;flex:1}#board div{position:relative}#arrow{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.tag{position:absolute;top:-6px;right:-6px;z-index:2;width:22px;height:22px;border-radius:50%;color:#fff;font:700 13px/22px system-ui;text-align:center}
+#strip{display:flex;gap:4px;overflow-x:auto}#strip button{width:auto;flex:none;padding:4px 10px}#strip button.on{background:#333;color:#fff}
+#next{background:#2f6fd0;color:#fff;font-weight:700}
+</style></head><body>
+<h1>체스 복기</h1>
+<textarea id="in" rows="4" placeholder="chess.com 공유 글(이름 vs 이름 - 링크) 또는 PGN 붙여넣기"></textarea>
+<button id="go">분석하기</button>
+<p id="msg" role="status"></p>
+<div id="bubble"></div>
+<div id="wrap"><div id="bar"><div id="fill"></div></div><div id="area"><div id="board"></div><svg id="arrow" viewBox="0 0 8 8"></svg></div></div>
+<div id="strip"></div>
+<div class="nav"><button id="prev">◀ 이전</button><button id="flip">판 돌리기</button><button id="next">다음 ▶</button></div><div id="sum"></div><div id="list"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+<script>
+const $=id=>document.getElementById(id), say=t=>$("msg").textContent=t;
+const ICON={p:"♟",n:"♞",b:"♝",r:"♜",q:"♛",k:"♚"}, VAL={p:100,n:320,b:330,r:500,q:900,k:0};
+let fens=[],moves=[],labels=[],evs=[],at=0,flipped=false;
+const STYLE={"!!":["!!","#17a398"],"★":["★","#4f9a2f"],"좋은":["✓","#6f8f5f"],"?!":["?!","#c9a100"],"?":["?","#e07b16"],"??":["??","#c9302c"]};
+const style=g=>STYLE[g.split(" ")[0]];
+async function json(u){const r=await fetch(u);if(!r.ok)throw new Error("chess.com에서 못 가져왔어요 ("+r.status+")");return r.json()}
+async function findPgn(text){
+  const link=text.match(/chess\.com\/\S*?(\d{6,})/);
+  if(!link)return text;
+  const names=text.match(/([\w-]+)\s+vs\.?\s+([\w-]+)/i);
+  if(!names)throw new Error("'이름 vs 이름'까지 포함해서 붙여넣어 주세요.");
+  say("게임 찾는 중…");
+  const {archives}=await json(`https://api.chess.com/pub/player/${names[1].toLowerCase()}/games/archives`);
+  for(const url of archives.slice(-6).reverse()){
+    const g=(await json(url)).games.find(g=>g.url.endsWith("/"+link[1]));
+    if(g)return g.pgn;
+  }
+  throw new Error("게임을 못 찾았어요. PGN을 직접 붙여넣어 주세요.");
+}
+let sf;
+function engine(){
+  if(sf)return;
+  sf=new Worker(URL.createObjectURL(new Blob(['importScripts("https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js")'],{type:"text/javascript"})));
+  sf.postMessage("uci");
+}
+function evaluate(fen){
+  const g=new Chess(fen);
+  if(g.game_over())return Promise.resolve({s:g.in_checkmate()?-1500:0,best:""});
+  return new Promise((ok,no)=>{
+    let s=0;const t=setTimeout(()=>{sf.terminate();sf=null;no(new Error("Stockfish가 응답하지 않아요."))},20000);
+    sf.onmessage=e=>{
+      const l=String(e.data),k=l.match(/score (cp|mate) (-?\d+)/);
+      if(k)s=k[1]==="cp"?Math.max(-1500,Math.min(1500,+k[2])):(+k[2]>0?1500:-1500);
+      if(l.startsWith("bestmove")){clearTimeout(t);ok({s,best:l.split(" ")[1]})}
+    };
+    sf.postMessage("position fen "+fen);sf.postMessage("go movetime 700");
+  });
+}
+function grade(i,a,b){
+  const m=moves[i],loss=a.s+b.s,best=a.best.startsWith(m.from+m.to);
+  const after=new Chess(fens[i+1]);
+  const sac=m.piece!=="p"&&VAL[m.piece]-(m.captured?VAL[m.captured]:0)>=200&&after.moves({verbose:true}).some(r=>r.to===m.to);
+  if((best||loss<=20)&&sac&&-b.s>-50&&a.s<500)return "!! 탁월한 수";
+  return best?"★ 최고의 수":loss<=50?"좋은 수":loss<=120?"?! 아쉬운 수":loss<=250?"? 실수":"?? 블런더";
+}
+const name=i=>`${Math.floor(i/2)+1}${i%2?"...":"."} ${moves[i].san}`;
+function draw(){
+  if(!fens.length)return;
+  const m=moves[at-1],g=labels[at-1];
+  const cells=new Chess(fens[at]).board().flatMap((row,r)=>row.map((p,f)=>{
+    const d=document.createElement("div"),sq="abcdefgh"[f]+(8-r);
+    d.className=m&&(sq===m.from||sq===m.to)?"hl":(r+f)%2?"d":"";
+    if(p){const i=new Image(),w=p.color==="w";i.alt=p.color+p.type;
+      i.src="data:image/svg+xml,"+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="90" height="90"><text x="45" y="72" font-size="76" text-anchor="middle" fill="${w?"#fff":"#111"}" stroke="${w?"#000":"#fff"}" stroke-width="4" paint-order="stroke">${ICON[p.type]}\uFE0E</text></svg>`);
+      d.append(i)}
+    if(g&&sq===m.to){const t=document.createElement("span");t.className="tag";[t.textContent,t.style.background]=style(g);d.append(t)}
+    return d}));
+  if(flipped)cells.reverse();
+  $("board").replaceChildren(...cells);
+  // 백 기준 점수
+  const e=evs[at],v=e?(fens[at].split(" ")[1]==="w"?e.s:-e.s):0;
+  $("fill").style.height=Math.max(3,Math.min(97,50+v/16))+"%";
+  const score=!e?"":Math.abs(v)>=1500?(v>0?"백 승리 흐름":"흑 승리 흐름"):(v>0?"+":"")+(v/100).toFixed(2);
+  const a=document.createElement("span"),b=document.createElement("span");
+  a.textContent=!at?"시작 위치":g?`${m.san}: ${g}`:`${m.san} 분석 중…`;b.textContent=score;
+  $("bubble").replaceChildren(a,b);$("bubble").style.borderColor=g?style(g)[1]:"#888";
+  // 더 좋은 수가 있었으면 화살표
+  const best=evs[at-1]&&evs[at-1].best;let svg="";
+  if(g&&best&&!best.startsWith(m.from+m.to)){
+    const xy=q=>{let x="abcdefgh".indexOf(q[0]),y=8-q[1];if(flipped){x=7-x;y=7-y}return [x+.5,y+.5]};
+    const [x1,y1]=xy(best.slice(0,2)),[x2,y2]=xy(best.slice(2,4));
+    svg=`<defs><marker id="h" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="3" markerHeight="3" orient="auto"><path d="M0 0L10 5L0 10z" fill="#2b9e3f"/></marker></defs><line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#2b9e3f" stroke-width=".17" opacity=".85" marker-end="url(#h)"/>`;
+  }
+  $("arrow").innerHTML=svg;
+  $("strip").replaceChildren(...moves.map((x,i)=>{const t=document.createElement("button");t.textContent=name(i)+(labels[i]?" "+style(labels[i])[0]:"");if(i===at-1)t.className="on";t.onclick=()=>show(i+1);return t}));
+  const on=$("strip").querySelector(".on");if(on)$("strip").scrollLeft=on.offsetLeft-$("strip").offsetLeft-120;
+}
+const show=i=>{at=Math.max(0,Math.min(moves.length,i));draw()};
+$("flip").onclick=()=>{flipped=!flipped;draw()};
+$("prev").onclick=()=>show(at-1);$("next").onclick=()=>show(at+1);
+$("go").onclick=async()=>{
+  $("go").disabled=true;$("list").replaceChildren();$("sum").textContent="";labels=[];evs=[];fens=[];
+  try{
+    const game=new Chess();
+    if(!game.load_pgn(await findPgn($("in").value.trim()),{sloppy:true})||!game.history().length)throw new Error("기보를 읽지 못했어요.");
+    moves=game.history({verbose:true});
+    const h=game.header(),start=new Chess(h.FEN||undefined);
+    fens=[start.fen()];moves.forEach(m=>{start.move(m.san);fens.push(start.fen())});
+    show(0);engine();
+    let a=evs[0]=await evaluate(fens[0]);
+    const count=[{},{}];
+    for(let i=0;i<moves.length;i++){
+      say(`분석 중 ${i+1}/${moves.length}`);
+      const b=evs[i+1]=await evaluate(fens[i+1]);
+      const g=labels[i]=grade(i,a,b);a=b;if(at===i+1)draw();
+      count[i%2][g]=(count[i%2][g]||0)+1;
+      if(!/최고|좋은/.test(g)){const x=document.createElement("button");x.textContent=`${name(i)} ${g}`;x.onclick=()=>{show(i+1);$("board").scrollIntoView()};$("list").append(x)}
+    }
+    ["White","Black"].forEach((c,i)=>{const p=document.createElement("p");p.textContent=`${h[c]||c}: `+(Object.entries(count[i]).map(([k,v])=>`${k} ${v}`).join(", "));$("sum").append(p)});
+    say("분석 완료! 다음 ▶ 을 눌러 한 수씩 보세요.");show(0);
+  }catch(e){say(e.message)}
+  $("go").disabled=false;
+};
+</script></body></html>
